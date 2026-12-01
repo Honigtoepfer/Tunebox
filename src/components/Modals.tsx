@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BackendMode, FolderItem, TrackItem } from '../types/tunebox';
-import { stripAudioExtension } from '../utils/format';
+import { getTrackDisplayTitle } from '../utils/format';
 
 /* -------------------------------- Create Folder Modal -------------------------------- */
 
@@ -143,7 +143,7 @@ export const MoveTrackModal: React.FC<MoveTrackModalProps> = ({
           <div>
             <h3 className="text-base font-bold text-[#f5f7fa]">Track verschieben</h3>
             <p className="mt-0.5 text-xs text-[#98a1b3]">
-              Zielordner für „{stripAudioExtension(track.name)}“ wählen
+              Zielordner für „{getTrackDisplayTitle(track)}“ wählen
             </p>
           </div>
           <button

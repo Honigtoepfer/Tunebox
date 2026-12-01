@@ -19,6 +19,7 @@ import {
   Plus,
   SlidersHorizontal,
   Trash2,
+  Type,
   Upload,
   X,
 } from 'lucide-react';
@@ -35,6 +36,8 @@ import {
   formatBytes,
   formatRelativeDate,
   getAudioFormatBadge,
+  getTrackDisplayTitle,
+  hasCustomTitle,
   isAudioFile,
   preserveExtensionRename,
   stripAudioExtension,
@@ -54,6 +57,7 @@ interface FileExplorerProps {
   onRenameFolder: (folderId: string, newName: string) => Promise<void>;
   onDeleteFolder: (folder: FolderItem) => void;
   onRenameTrack: (trackId: string, newName: string) => Promise<void>;
+  onUpdateTrackTitle: (trackId: string, newTitle: string) => Promise<void>;
   onDeleteTrack: (track: TrackItem) => void;
   onOpenMoveTrack: (track: TrackItem) => void;
   onOpenVersions: (track: TrackItem) => void;
@@ -84,6 +88,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onRenameFolder,
   onDeleteFolder,
   onRenameTrack,
+  onUpdateTrackTitle,
   onDeleteTrack,
   onOpenMoveTrack,
   onOpenVersions,
@@ -98,7 +103,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const { currentTrack, isPlaying, isLoading, playTrack, togglePlay } = useAudioPlayer();
 
   const [editingTarget, setEditingTarget] = useState<{
-    kind: 'folder' | 'track';
+    kind: 'folder' | 'track' | 'title';
     id: string;
   } | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -155,6 +160,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     setDraftName(stripAudioExtension(track.name));
   };
 
+  const startEditTitle = (track: TrackItem) => {
+    setMenuOpenId(null);
+    setEditingTarget({ kind: 'title', id: track.id });
+    setDraftName(track.title?.trim() ?? '');
+  };
+
   const commitRenameFolder = async (folder: FolderItem) => {
     const trimmed = draftName.trim();
     setEditingTarget(null);
@@ -167,6 +178,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     setEditingTarget(null);
     if (!finalName || finalName === track.name) return;
     await onRenameTrack(track.id, finalName);
+  };
+
+  const commitEditTitle = async (track: TrackItem) => {
+    const trimmed = draftName.trim();
+    setEditingTarget(null);
+    if (trimmed === (track.title?.trim() ?? '')) return;
+    await onUpdateTrackTitle(track.id, trimmed);
   };
 
   const triggerQuickVersionUpload = (track: TrackItem) => {
@@ -380,11 +398,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
         <button
           type="button"
+          onClick={() => startEditTitle(track)}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
+        >
+          <Type className="h-3.5 w-3.5 text-[#98a1b3]" />
+          Titel bearbeiten
+        </button>
+
+        <button
+          type="button"
           onClick={() => startRenameTrack(track)}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
         >
           <Pencil className="h-3.5 w-3.5 text-[#98a1b3]" />
-          Umbenennen
+          Dateiname umbenennen
         </button>
         <button
           type="button"
@@ -681,8 +708,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               /* Track Row */
               const track = entry.item;
               const isActive = currentTrack?.id === track.id;
-              const isEditing =
+              const isEditingName =
                 editingTarget?.kind === 'track' && editingTarget.id === track.id;
+              const isEditingTitle =
+                editingTarget?.kind === 'title' && editingTarget.id === track.id;
+              const isEditing = isEditingName || isEditingTitle;
               const isInspectorTarget = selectedTrackId === track.id;
               const isFileDrop = fileDropTrackId === track.id;
               const isOrderDrop = dropOrderTargetId === track.id && draggedTrackId !== track.id;
@@ -779,16 +809,29 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           type="text"
                           autoFocus
                           value={draftName}
+                          placeholder={
+                            isEditingTitle
+                              ? 'Song-Titel (leer = Dateiname)'
+                              : 'Dateiname...'
+                          }
                           onChange={(e) => setDraftName(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') void commitRenameTrack(track);
+                            if (e.key === 'Enter') {
+                              void (isEditingTitle
+                                ? commitEditTitle(track)
+                                : commitRenameTrack(track));
+                            }
                             if (e.key === 'Escape') setEditingTarget(null);
                           }}
                           className="w-full max-w-xs rounded-lg border border-blue-500/60 bg-[#0a0b0e] px-2.5 py-1 text-sm font-medium text-[#f5f7fa] focus:outline-none"
                         />
                         <button
                           type="button"
-                          onClick={() => void commitRenameTrack(track)}
+                          onClick={() =>
+                            void (isEditingTitle
+                              ? commitEditTitle(track)
+                              : commitRenameTrack(track))
+                          }
                           className="cursor-pointer rounded-lg bg-blue-600 p-1.5 text-white hover:bg-blue-500"
                         >
                           <Check className="h-3.5 w-3.5" />
@@ -806,12 +849,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         <button
                           type="button"
                           onClick={() => handlePlayTrack(track)}
-                          className={`block w-full cursor-pointer truncate text-left text-sm font-medium transition ${
+                          title={track.name}
+                          className={`block w-full cursor-pointer truncate text-left text-sm font-semibold transition ${
                             isActive ? 'text-blue-300' : 'text-[#f5f7fa] hover:text-white'
                           }`}
                         >
-                          {stripAudioExtension(track.name)}
+                          {getTrackDisplayTitle(track)}
                         </button>
+                        {hasCustomTitle(track) && (
+                          <div
+                            title={track.name}
+                            className="truncate text-[11px] font-normal text-[#8b94a8]"
+                          >
+                            {track.name}
+                          </div>
+                        )}
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[#6e778a] md:hidden">
                           <button
                             type="button"
@@ -1071,8 +1123,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               /* Track Card */
               const track = entry.item;
               const isActive = currentTrack?.id === track.id;
-              const isEditing =
+              const isEditingName =
                 editingTarget?.kind === 'track' && editingTarget.id === track.id;
+              const isEditingTitle =
+                editingTarget?.kind === 'title' && editingTarget.id === track.id;
+              const isEditing = isEditingName || isEditingTitle;
               const isFileDrop = fileDropTrackId === track.id;
               const formatBadge = getAudioFormatBadge(track.name, track.mimeType);
               const commentCount = commentCounts[track.id] ?? 0;
@@ -1126,16 +1181,29 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                             type="text"
                             autoFocus
                             value={draftName}
+                            placeholder={
+                              isEditingTitle
+                                ? 'Song-Titel...'
+                                : 'Dateiname...'
+                            }
                             onChange={(e) => setDraftName(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') void commitRenameTrack(track);
+                              if (e.key === 'Enter') {
+                                void (isEditingTitle
+                                  ? commitEditTitle(track)
+                                  : commitRenameTrack(track));
+                              }
                               if (e.key === 'Escape') setEditingTarget(null);
                             }}
                             className="w-28 rounded-md border border-blue-500/60 bg-[#0a0b0e] px-2 py-0.5 text-xs font-medium text-white focus:outline-none"
                           />
                           <button
                             type="button"
-                            onClick={() => void commitRenameTrack(track)}
+                            onClick={() =>
+                              void (isEditingTitle
+                                ? commitEditTitle(track)
+                                : commitRenameTrack(track))
+                            }
                             className="cursor-pointer rounded bg-blue-600 p-1 text-white"
                           >
                             <Check className="h-3 w-3" />
@@ -1146,12 +1214,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           <button
                             type="button"
                             onClick={() => handlePlayTrack(track)}
-                            className={`block w-full cursor-pointer truncate text-left text-sm font-medium ${
+                            title={track.name}
+                            className={`block w-full cursor-pointer truncate text-left text-sm font-semibold ${
                               isActive ? 'text-blue-300' : 'text-[#f5f7fa] hover:text-white'
                             }`}
                           >
-                            {stripAudioExtension(track.name)}
+                            {getTrackDisplayTitle(track)}
                           </button>
+                          {hasCustomTitle(track) && (
+                            <div
+                              title={track.name}
+                              className="truncate text-[11px] font-normal text-[#8b94a8]"
+                            >
+                              {track.name}
+                            </div>
+                          )}
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#98a1b3]">
                             <button
                               type="button"

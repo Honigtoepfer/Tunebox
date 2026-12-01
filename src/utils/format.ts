@@ -134,3 +134,12 @@ export function preserveExtensionRename(oldName: string, newInput: string): stri
   }
   return trimmed;
 }
+
+export function hasCustomTitle(track: { title?: string }): boolean {
+  return Boolean(track.title && track.title.trim().length > 0);
+}
+
+export function getTrackDisplayTitle(track: { title?: string; name: string }): string {
+  const custom = track.title?.trim();
+  return custom && custom.length > 0 ? custom : stripAudioExtension(track.name);
+}

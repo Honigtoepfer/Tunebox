@@ -27,7 +27,7 @@ interface VersionsDrawerProps {
   onClose: () => void;
   onUpdateTrackMeta: (
     trackId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ) => Promise<void>;
   onUploadCover: (trackId: string, file: File) => Promise<void>;
   onRemoveCover: (track: TrackItem) => Promise<void>;

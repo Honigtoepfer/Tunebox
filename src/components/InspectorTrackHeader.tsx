@@ -22,7 +22,7 @@ interface InspectorTrackHeaderProps {
   onClose: () => void;
   onUpdateTrackMeta: (
     trackId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ) => Promise<void>;
   onUploadCover: (trackId: string, file: File) => Promise<void>;
   onRemoveCover: (track: TrackItem) => Promise<void>;
@@ -39,6 +39,7 @@ export const InspectorTrackHeader: React.FC<InspectorTrackHeaderProps> = ({
   onUploadCover,
   onRemoveCover,
 }) => {
+  const [titleDraft, setTitleDraft] = useState(track.title ?? '');
   const [keyDraft, setKeyDraft] = useState(track.musicalKey ?? '');
   const [bpmDraft, setBpmDraft] = useState(track.bpm ? String(track.bpm) : '');
   const [coverBusy, setCoverBusy] = useState(false);
@@ -46,9 +47,17 @@ export const InspectorTrackHeader: React.FC<InspectorTrackHeaderProps> = ({
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    setTitleDraft(track.title ?? '');
     setKeyDraft(track.musicalKey ?? '');
     setBpmDraft(track.bpm ? String(track.bpm) : '');
-  }, [track.id, track.musicalKey, track.bpm]);
+  }, [track.id, track.title, track.musicalKey, track.bpm]);
+
+  const commitTitle = () => {
+    const trimmed = titleDraft.trim();
+    if (trimmed !== (track.title ?? '')) {
+      void onUpdateTrackMeta(track.id, { title: trimmed });
+    }
+  };
 
   const commitKey = () => {
     const trimmed = keyDraft.trim();
@@ -78,15 +87,27 @@ export const InspectorTrackHeader: React.FC<InspectorTrackHeaderProps> = ({
 
   return (
     <div className="border-b border-white/10">
-      {/* Title Row */}
+      {/* Title & Filename Row */}
       <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3">
-        <div className="min-w-0">
-          <div className="text-[11px] font-semibold tracking-wider text-[#6e778a] uppercase">
-            Track-Details
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] font-semibold tracking-wider text-[#6e778a] uppercase">
+            Song-Titel
           </div>
-          <h3 className="mt-0.5 truncate text-base font-bold text-[#f5f7fa]">
-            {stripAudioExtension(track.name)}
-          </h3>
+          <input
+            type="text"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+            placeholder={stripAudioExtension(track.name)}
+            aria-label="Song-Titel"
+            className="mt-0.5 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 -ml-1.5 text-base font-bold text-[#f5f7fa] placeholder-[#98a1b3]/70 transition hover:border-white/12 focus:border-blue-500/60 focus:bg-[#0a0b0e]/75 focus:outline-none"
+          />
+          <div className="mt-0.5 truncate font-mono text-[11px] text-[#6e778a]" title={track.name}>
+            {track.name}
+          </div>
         </div>
         <button
           type="button"

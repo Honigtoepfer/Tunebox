@@ -564,11 +564,13 @@ export class GoogleDriveBackend implements DriveBackend {
       const parsedBpm =
         bpmStr && !Number.isNaN(Number(bpmStr)) && Number(bpmStr) > 0 ? Number(bpmStr) : null;
       const musicalKey = file.appProperties?.tuneboxKey || '';
+      const title = file.appProperties?.tuneboxTitle || '';
       const coverFileId = file.appProperties?.tuneboxCoverId || null;
 
       return {
         id: file.id,
         name: file.name,
+        title,
         parentId: folderId,
         mimeType: file.mimeType || inferAudioMimeType({ name: file.name, type: '' } as File),
         size: Number(file.size ?? 0),
@@ -657,9 +659,12 @@ export class GoogleDriveBackend implements DriveBackend {
 
   async updateTrackMeta(
     fileId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ): Promise<void> {
     const appProperties: Record<string, string> = {};
+    if (updates.title !== undefined) {
+      appProperties.tuneboxTitle = updates.title.trim().slice(0, 100);
+    }
     if (updates.musicalKey !== undefined) {
       appProperties.tuneboxKey = updates.musicalKey.trim();
     }

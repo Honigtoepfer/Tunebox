@@ -19,7 +19,7 @@ import {
 import { useAudioPlayer } from '../context/AudioPlayerContext';
 import type { TrackComment, TrackItem } from '../types/tunebox';
 import { formatTimecode } from '../utils/comments';
-import { formatDuration, stripAudioExtension } from '../utils/format';
+import { formatDuration, getTrackDisplayTitle } from '../utils/format';
 
 interface PlayerDockProps {
   comments: TrackComment[];
@@ -120,7 +120,7 @@ export const PlayerDock: React.FC<PlayerDockProps> = ({
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="w-4 font-mono text-[10px] text-[#6e778a]">{idx + 1}</span>
                       <span className="truncate font-medium">
-                        {stripAudioExtension(item.name)}
+                        {getTrackDisplayTitle(item)}
                       </span>
                     </div>
                     <span className="shrink-0 font-mono text-[10px] text-blue-300">
@@ -159,8 +159,11 @@ export const PlayerDock: React.FC<PlayerDockProps> = ({
               </button>
 
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold text-[#f5f7fa]">
-                  {stripAudioExtension(currentTrack.name)}
+                <div
+                  className="truncate text-sm font-semibold text-[#f5f7fa]"
+                  title={currentTrack.name}
+                >
+                  {getTrackDisplayTitle(currentTrack)}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                   <button

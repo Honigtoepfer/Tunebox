@@ -36,6 +36,7 @@ export interface FolderItem {
 export interface TrackItem {
   id: string;
   name: string;
+  title?: string;
   parentId: string;
   mimeType: string;
   size: number;
@@ -95,11 +96,14 @@ export interface StorageQuota {
 
 export interface UploadTask {
   id: string;
+  batchId: string;
   fileName: string;
   progress: number;
-  status: 'uploading' | 'done' | 'error';
+  status: 'queued' | 'uploading' | 'done' | 'error';
   error?: string;
   targetType: 'new-track' | 'new-version';
+  targetFolderId: string;
+  targetFolderName: string;
 }
 
 export interface FolderContents {
@@ -121,7 +125,7 @@ export interface DriveBackend {
   updateTrackOrder(updates: Array<{ id: string; sortOrder: number }>): Promise<void>;
   updateTrackMeta(
     fileId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ): Promise<void>;
   uploadCoverImage(fileId: string, file: File): Promise<string>;
   removeCoverImage(fileId: string, coverId?: string | null): Promise<void>;

@@ -44,7 +44,7 @@ import type {
   UploadTask,
   ViewMode,
 } from './types/tunebox';
-import { getAudioFormatBadge, isAudioFile } from './utils/format';
+import { getAudioFormatBadge, getTrackDisplayTitle, isAudioFile } from './utils/format';
 
 const VIEW_MODE_STORAGE_KEY = 'tunebox_view_mode';
 const SIDEBAR_DOCKED_STORAGE_KEY = 'tunebox_sidebar_docked';
@@ -165,6 +165,11 @@ const TuneboxWorkspace: React.FC<{
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const undoTimerRef = useRef<number | null>(null);
+  const uploadClearTimerRef = useRef<number | null>(null);
+  const currentFolderIdRef = useRef<string>(currentFolderId);
+  currentFolderIdRef.current = currentFolderId;
+  const allFoldersRef = useRef<FolderItem[]>(allFolders);
+  allFoldersRef.current = allFolders;
 
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     setViewModeState(mode);
@@ -402,13 +407,23 @@ const TuneboxWorkspace: React.FC<{
   // Sorted & filtered tracks
   const visibleTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = q ? tracks.filter((t) => t.name.toLowerCase().includes(q)) : [...tracks];
+    const list = q
+      ? tracks.filter(
+          (t) =>
+            t.name.toLowerCase().includes(q) ||
+            (t.title?.toLowerCase().includes(q) ?? false)
+        )
+      : [...tracks];
     const dir = sortDirection === 'asc' ? 1 : -1;
 
     list.sort((a, b) => {
       switch (sortField) {
         case 'name':
-          return a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }) * dir;
+          return (
+            getTrackDisplayTitle(a).localeCompare(getTrackDisplayTitle(b), 'de', {
+              sensitivity: 'base',
+            }) * dir
+          );
         case 'modified':
           return (
             (new Date(a.modifiedTime).getTime() - new Date(b.modifiedTime).getTime()) * dir
@@ -469,7 +484,7 @@ const TuneboxWorkspace: React.FC<{
 
   const handleUpdateTrackMeta = async (
     trackId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ) => {
     if (!backend) return;
     await backend.updateTrackMeta(trackId, updates);
@@ -623,19 +638,40 @@ const TuneboxWorkspace: React.FC<{
 
   /* ------------------------------ Upload Handlers ------------------------------ */
 
-  const pushUploadTask = (task: UploadTask) => {
-    setUploads((prev) => [...prev, task]);
-  };
+  const getFolderNameById = useCallback(
+    (folderId: string): string => {
+      if (!folderId || folderId === rootFolderId) return 'Tunebox';
+      return allFoldersRef.current.find((f) => f.id === folderId)?.name ?? 'Ordner';
+    },
+    [rootFolderId]
+  );
 
-  const updateUploadTask = (id: string, patch: Partial<UploadTask>) => {
+  const updateUploadTask = useCallback((id: string, patch: Partial<UploadTask>) => {
     setUploads((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-  };
+  }, []);
 
-  const scheduleTaskRemoval = (id: string) => {
-    window.setTimeout(() => {
-      setUploads((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
-  };
+  useEffect(() => {
+    if (uploadClearTimerRef.current) {
+      window.clearTimeout(uploadClearTimerRef.current);
+      uploadClearTimerRef.current = null;
+    }
+    if (uploads.length === 0) return;
+
+    const hasActive = uploads.some((u) => u.status === 'queued' || u.status === 'uploading');
+    const hasError = uploads.some((u) => u.status === 'error');
+    if (!hasActive && !hasError) {
+      uploadClearTimerRef.current = window.setTimeout(() => {
+        setUploads([]);
+      }, 6000);
+    }
+
+    return () => {
+      if (uploadClearTimerRef.current) {
+        window.clearTimeout(uploadClearTimerRef.current);
+        uploadClearTimerRef.current = null;
+      }
+    };
+  }, [uploads]);
 
   const uploadAudioFiles = useCallback(
     async (files: File[], targetFolderId: string) => {
@@ -649,36 +685,50 @@ const TuneboxWorkspace: React.FC<{
         return;
       }
 
-      for (const file of audioFiles) {
-        const taskId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        pushUploadTask({
-          id: taskId,
+      const lockedFolderId = targetFolderId || currentFolderIdRef.current;
+      const lockedFolderName = getFolderNameById(lockedFolderId);
+      const batchId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      const queuedEntries = audioFiles.map((file, idx) => ({
+        file,
+        task: {
+          id: `up-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          batchId,
           fileName: file.name,
-          progress: 5,
-          status: 'uploading',
-          targetType: 'new-track',
-        });
+          progress: 0,
+          status: 'queued' as const,
+          targetType: 'new-track' as const,
+          targetFolderId: lockedFolderId,
+          targetFolderName: lockedFolderName,
+        },
+      }));
+
+      setUploads((prev) => [...prev, ...queuedEntries.map((entry) => entry.task)]);
+
+      for (const { file, task } of queuedEntries) {
+        updateUploadTask(task.id, { status: 'uploading', progress: 5 });
 
         try {
-          const uploaded = await backend.uploadTrack(file, targetFolderId, (pct) => {
-            updateUploadTask(taskId, { progress: pct });
+          const uploaded = await backend.uploadTrack(file, lockedFolderId, (pct) => {
+            updateUploadTask(task.id, { progress: pct });
           });
-          updateUploadTask(taskId, { progress: 100, status: 'done' });
-          scheduleTaskRemoval(taskId);
+          updateUploadTask(task.id, { progress: 100, status: 'done' });
 
-          if (targetFolderId === currentFolderId) {
-            setTracks((prev) => [...prev, uploaded]);
+          if (lockedFolderId === currentFolderIdRef.current) {
+            setTracks((prev) =>
+              prev.some((t) => t.id === uploaded.id) ? prev : [...prev, uploaded]
+            );
           }
           void backend.getAccountInfo().then((info) => setQuota(info.quota));
         } catch (err) {
-          updateUploadTask(taskId, {
+          updateUploadTask(task.id, {
             status: 'error',
             error: err instanceof Error ? err.message : 'Upload fehlgeschlagen.',
           });
         }
       }
     },
-    [backend, currentFolderId]
+    [backend, getFolderNameById, updateUploadTask]
   );
 
   const handleUploadNewVersion = useCallback(
@@ -689,14 +739,24 @@ const TuneboxWorkspace: React.FC<{
       note?: string
     ): Promise<TrackVersion[]> => {
       if (!backend) return [];
+      const lockedFolderId = track.parentId || currentFolderIdRef.current;
+      const lockedFolderName = getFolderNameById(lockedFolderId);
+      const batchId = `ver-batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const taskId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      pushUploadTask({
-        id: taskId,
-        fileName: `${track.name} (neue Version)`,
-        progress: 5,
-        status: 'uploading',
-        targetType: 'new-version',
-      });
+
+      setUploads((prev) => [
+        ...prev,
+        {
+          id: taskId,
+          batchId,
+          fileName: `${track.name} (neue Version)`,
+          progress: 5,
+          status: 'uploading',
+          targetType: 'new-version',
+          targetFolderId: lockedFolderId,
+          targetFolderName: lockedFolderName,
+        },
+      ]);
 
       try {
         const versions = await backend.uploadNewVersion(
@@ -707,21 +767,22 @@ const TuneboxWorkspace: React.FC<{
           (pct) => updateUploadTask(taskId, { progress: pct })
         );
         updateUploadTask(taskId, { progress: 100, status: 'done' });
-        scheduleTaskRemoval(taskId);
 
         const newest = versions[0];
-        setTracks((prev) =>
-          prev.map((t) =>
-            t.id === track.id
-              ? {
-                  ...t,
-                  versionCount: versions.length,
-                  size: newest?.size ?? t.size,
-                  modifiedTime: newest?.modifiedTime ?? new Date().toISOString(),
-                }
-              : t
-          )
-        );
+        if (lockedFolderId === currentFolderIdRef.current) {
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === track.id
+                ? {
+                    ...t,
+                    versionCount: versions.length,
+                    size: newest?.size ?? t.size,
+                    modifiedTime: newest?.modifiedTime ?? new Date().toISOString(),
+                  }
+                : t
+            )
+          );
+        }
         updateCurrentTrackMeta({ id: track.id, versionCount: versions.length });
         return versions;
       } catch (err) {
@@ -732,7 +793,7 @@ const TuneboxWorkspace: React.FC<{
         throw err;
       }
     },
-    [backend, updateCurrentTrackMeta]
+    [backend, getFolderNameById, updateCurrentTrackMeta, updateUploadTask]
   );
 
   const handleVersionsCountChange = useCallback(
@@ -904,6 +965,9 @@ const TuneboxWorkspace: React.FC<{
                     setDeleteTarget({ type: 'folder', id: folder.id, name: folder.name })
                   }
                   onRenameTrack={handleRenameTrack}
+                  onUpdateTrackTitle={(trackId, title) =>
+                    handleUpdateTrackMeta(trackId, { title })
+                  }
                   onDeleteTrack={(track) =>
                     setDeleteTarget({ type: 'track', id: track.id, name: track.name })
                   }
@@ -1018,6 +1082,8 @@ const TuneboxWorkspace: React.FC<{
             uploads={uploads}
             undoDelete={undoDelete}
             errorBanner={errorBanner || authError}
+            onDismissUploads={() => setUploads([])}
+            onNavigateFolder={navigateToFolder}
             onDismissError={() => {
               setErrorBanner(null);
               onClearAuthError();

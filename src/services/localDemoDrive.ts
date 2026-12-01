@@ -31,6 +31,7 @@ interface StoredTrack {
   createdTime: string;
   sortOrder: number;
   trashed: boolean;
+  title?: string;
   musicalKey?: string;
   bpm?: number | null;
   coverBlobKey?: string | null;
@@ -160,7 +161,8 @@ export class LocalDemoBackend implements DriveBackend {
     const seedTracks: StoredTrack[] = [
       {
         id: 'demo-track-midnight',
-        name: 'Midnight Horizon.wav',
+        name: 'Midnight_Horizon_Mix_v3.wav',
+        title: 'Midnight Horizon',
         parentId: ROOT_ID,
         mimeType: 'audio/wav',
         createdTime: isoOffset(2880),
@@ -205,6 +207,7 @@ export class LocalDemoBackend implements DriveBackend {
       {
         id: 'demo-track-neon',
         name: 'Neon Echoes (Radio Mix).wav',
+        title: 'Neon Echoes',
         parentId: ROOT_ID,
         mimeType: 'audio/wav',
         createdTime: isoOffset(1440),
@@ -435,6 +438,7 @@ export class LocalDemoBackend implements DriveBackend {
     return {
       id: t.id,
       name: t.name,
+      title: t.title ?? '',
       parentId: t.parentId,
       mimeType: t.mimeType,
       size: current?.size ?? 0,
@@ -602,13 +606,16 @@ export class LocalDemoBackend implements DriveBackend {
 
   async updateTrackMeta(
     fileId: string,
-    updates: { musicalKey?: string; bpm?: number | null }
+    updates: { title?: string; musicalKey?: string; bpm?: number | null }
   ): Promise<void> {
     const db = await this.ensureSeeded();
     const tx = db.transaction('tracks', 'readwrite');
     const store = tx.objectStore('tracks');
     const track = (await reqPromise(store.get(fileId))) as StoredTrack | undefined;
     if (!track) throw new Error('Track nicht gefunden.');
+    if (updates.title !== undefined) {
+      track.title = updates.title.trim();
+    }
     if (updates.musicalKey !== undefined) {
       track.musicalKey = updates.musicalKey.trim();
     }
