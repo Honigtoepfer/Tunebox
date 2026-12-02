@@ -450,9 +450,11 @@ const TuneboxWorkspace: React.FC<{
         );
       }
       if (sortField === 'name') {
-        return a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }) * dir;
+        return (
+          a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }) * dir
+        );
       }
-      return a.name.localeCompare(b.name, 'de', { sensitivity: 'base' });
+      return a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true });
     });
     return list;
   }, [folders, searchQuery, sortDirection, sortField]);
@@ -473,8 +475,9 @@ const TuneboxWorkspace: React.FC<{
       switch (sortField) {
         case 'name':
           return (
-            getTrackDisplayTitle(a).localeCompare(getTrackDisplayTitle(b), 'de', {
+            a.name.localeCompare(b.name, 'de', {
               sensitivity: 'base',
+              numeric: true,
             }) * dir
           );
         case 'modified':
@@ -497,7 +500,10 @@ const TuneboxWorkspace: React.FC<{
           );
         case 'manual':
         default:
-          return a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'de');
+          return (
+            a.sortOrder - b.sortOrder ||
+            a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true })
+          );
       }
     });
     return list;
