@@ -293,6 +293,87 @@ export function revokeGoogleToken(token: string): void {
   g?.accounts?.oauth2?.revoke?.(token);
 }
 
+export interface ServerSessionResult {
+  available: boolean;
+  configured: boolean;
+  authenticated: boolean;
+  expired?: boolean;
+  accessToken?: string;
+  expiresAt?: number;
+  user?: {
+    email?: string;
+    displayName?: string;
+    photoLink?: string;
+  };
+}
+
+export async function fetchServerSession(): Promise<ServerSessionResult> {
+  try {
+    const res = await fetch('/api/auth/session', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { available: false, configured: false, authenticated: false };
+    }
+    const data = (await res.json()) as Partial<ServerSessionResult>;
+    return {
+      available: true,
+      configured: Boolean(data.configured),
+      authenticated: Boolean(data.authenticated),
+      expired: Boolean(data.expired),
+      accessToken: typeof data.accessToken === 'string' ? data.accessToken : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      user: data.user,
+    };
+  } catch {
+    return { available: false, configured: false, authenticated: false };
+  }
+}
+
+export async function refreshServerSession(): Promise<{
+  accessToken: string;
+  expiresAt: number;
+}> {
+  const res = await fetch('/api/auth/session', {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Auth-Server nicht erreichbar.');
+  }
+  const data = (await res.json()) as Partial<ServerSessionResult> & { error?: string };
+  if (!res.ok || !data.authenticated || !data.accessToken || !data.expiresAt) {
+    throw new Error(
+      data.error || 'Deine Google-Sitzung ist abgelaufen. Bitte melde dich erneut an.'
+    );
+  }
+  return {
+    accessToken: data.accessToken,
+    expiresAt: data.expiresAt,
+  };
+}
+
+export async function logoutServerSession(): Promise<void> {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+  } catch {
+    // ignore network errors during logout
+  }
+}
+
+export function startServerGoogleLogin(): void {
+  window.location.assign('/api/auth/login');
+}
+
 function parseVersionMeta(description?: string): VersionMetaMap {
   if (!description) return {};
   const match = description.match(META_REGEX);
@@ -317,6 +398,7 @@ function escapeDriveQuery(val: string): string {
 
 export interface GoogleDriveBackendOptions {
   emailHint?: string;
+  refreshTokenFn?: () => Promise<{ accessToken: string; expiresAt: number }>;
   onTokenRefreshed?: (token: string, expiresAt: number) => void;
   onSessionExpired?: () => void;
 }
@@ -327,6 +409,7 @@ export class GoogleDriveBackend implements DriveBackend {
   private expiresAt: number;
   private clientId: string;
   private emailHint?: string;
+  private refreshTokenFn?: () => Promise<{ accessToken: string; expiresAt: number }>;
   private onTokenRefreshed?: (token: string, expiresAt: number) => void;
   private onSessionExpired?: () => void;
   private refreshPromise: Promise<string> | null = null;
@@ -346,13 +429,17 @@ export class GoogleDriveBackend implements DriveBackend {
     this.expiresAt = expiresAt;
     this.clientId = clientId;
     this.emailHint = options.emailHint;
+    this.refreshTokenFn = options.refreshTokenFn;
     this.onTokenRefreshed = options.onTokenRefreshed;
     this.onSessionExpired = options.onSessionExpired;
   }
 
   private async refreshSilently(): Promise<string> {
     if (this.refreshPromise) return this.refreshPromise;
-    this.refreshPromise = requestGoogleAccessToken(this.clientId, '', this.emailHint)
+    const doRefresh = this.refreshTokenFn
+      ? this.refreshTokenFn()
+      : requestGoogleAccessToken(this.clientId, '', this.emailHint);
+    this.refreshPromise = doRefresh
       .then((refreshed) => {
         this.accessToken = refreshed.accessToken;
         this.expiresAt = refreshed.expiresAt;
@@ -707,6 +794,63 @@ export class GoogleDriveBackend implements DriveBackend {
     return this.coversFolderId;
   }
 
+  private async permanentlyDeleteFile(id: string): Promise<void> {
+    const token = await this.ensureValidToken();
+    const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(id)}`;
+    let res = await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      const nextToken = await this.refreshSilently();
+      res = await fetch(url, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${nextToken}` },
+      });
+    }
+    if (res.status === 204 || res.status === 200 || res.status === 404) {
+      return;
+    }
+    await this.trashItem(id).catch(() => {});
+  }
+
+  private async cleanupUnusedTrackCovers(
+    coversFolderId: string,
+    trackId: string,
+    keepCoverId?: string | null,
+    knownOldCoverId?: string | null
+  ): Promise<void> {
+    const toDelete = new Set<string>();
+    if (knownOldCoverId && knownOldCoverId !== keepCoverId) {
+      toDelete.add(knownOldCoverId);
+    }
+
+    try {
+      const q = encodeURIComponent(
+        `name contains 'cover_${escapeDriveQuery(trackId)}.' and '${escapeDriveQuery(coversFolderId)}' in parents and trashed = false`
+      );
+      const existing = await this.driveFetch<{ files: Array<{ id: string }> }>(
+        `${DRIVE_API_BASE}/files?q=${q}&fields=files(id)&pageSize=50`
+      );
+      for (const f of existing.files) {
+        if (f.id && f.id !== keepCoverId) {
+          toDelete.add(f.id);
+        }
+      }
+    } catch {
+      // ignore query failure; knownOldCoverId will still be cleaned up
+    }
+
+    if (toDelete.size === 0) return;
+
+    await Promise.all(
+      [...toDelete].map((id) => {
+        this.coverCache.delete(id);
+        return this.permanentlyDeleteFile(id).catch(() => {});
+      })
+    );
+  }
+
   async uploadCoverImage(fileId: string, file: File): Promise<string> {
     const [coversFolderId, existingMeta] = await Promise.all([
       this.getCoversFolderId(),
@@ -746,25 +890,38 @@ export class GoogleDriveBackend implements DriveBackend {
       }),
     });
 
-    if (oldCoverId && oldCoverId !== uploaded.id) {
-      this.coverCache.delete(oldCoverId);
-      void this.trashItem(oldCoverId).catch(() => {});
-    }
+    await this.cleanupUnusedTrackCovers(coversFolderId, fileId, uploaded.id, oldCoverId);
 
     this.coverCache.set(uploaded.id, resizedBlob);
     return uploaded.id;
   }
 
   async removeCoverImage(fileId: string, coverId?: string | null): Promise<void> {
+    let resolvedCoverId = coverId || null;
+    if (!resolvedCoverId) {
+      try {
+        const meta = await this.driveFetch<{ appProperties?: Record<string, string> }>(
+          `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=appProperties`
+        );
+        resolvedCoverId = meta.appProperties?.tuneboxCoverId || null;
+      } catch {
+        // ignore lookup failure
+      }
+    }
+
     await this.driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id`, {
       method: 'PATCH',
       body: JSON.stringify({
         appProperties: { tuneboxCoverId: '' },
       }),
     });
-    if (coverId) {
-      this.coverCache.delete(coverId);
-      void this.trashItem(coverId).catch(() => {});
+
+    const coversFolderId = await this.getCoversFolderId().catch(() => null);
+    if (coversFolderId) {
+      await this.cleanupUnusedTrackCovers(coversFolderId, fileId, null, resolvedCoverId);
+    } else if (resolvedCoverId) {
+      this.coverCache.delete(resolvedCoverId);
+      await this.permanentlyDeleteFile(resolvedCoverId).catch(() => {});
     }
   }
 
@@ -773,10 +930,17 @@ export class GoogleDriveBackend implements DriveBackend {
     const cached = this.coverCache.get(coverId);
     if (cached) return cached;
 
+    const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(coverId)}?alt=media`;
     const token = await this.ensureValidToken();
-    const res = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(coverId)}?alt=media`, {
+    let res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) {
+      const nextToken = await this.refreshSilently();
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${nextToken}` },
+      });
+    }
     if (!res.ok) return null;
     const blob = await res.blob();
     this.coverCache.set(coverId, blob);
@@ -791,18 +955,24 @@ export class GoogleDriveBackend implements DriveBackend {
     mimeType: string,
     onProgress?: (percent: number) => void
   ): Promise<RawDriveFile> {
-    const token = await this.ensureValidToken();
+    const startUploadSession = async (authToken: string) =>
+      fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mimeType,
+          'X-Upload-Content-Length': String(file.size),
+        },
+        body: JSON.stringify(metadata),
+      });
 
-    const initRes = await fetch(url, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Type': mimeType,
-        'X-Upload-Content-Length': String(file.size),
-      },
-      body: JSON.stringify(metadata),
-    });
+    const token = await this.ensureValidToken();
+    let initRes = await startUploadSession(token);
+    if (initRes.status === 401) {
+      const nextToken = await this.refreshSilently();
+      initRes = await startUploadSession(nextToken);
+    }
 
     if (!initRes.ok) {
       const errText = await initRes.text();
@@ -1039,14 +1209,20 @@ export class GoogleDriveBackend implements DriveBackend {
       return cached;
     }
 
-    const token = await this.ensureValidToken();
     const url = revisionId
       ? `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revisionId)}?alt=media`
       : `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`;
 
-    const res = await fetch(url, {
+    const token = await this.ensureValidToken();
+    let res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) {
+      const nextToken = await this.refreshSilently();
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${nextToken}` },
+      });
+    }
 
     if (!res.ok) {
       throw new Error(`Audio konnte nicht geladen werden (${res.status}).`);

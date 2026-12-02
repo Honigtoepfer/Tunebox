@@ -8,6 +8,7 @@ import {
   LogOut,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -285,6 +286,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 interface SettingsModalProps {
   open: boolean;
   mode: BackendMode;
+  bffAvailable: boolean;
+  bffConfigured: boolean;
   clientId: string;
   onClose: () => void;
   onSaveClientId: (id: string) => void;
@@ -297,6 +300,8 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   mode,
+  bffAvailable,
+  bffConfigured,
   clientId,
   onClose,
   onSaveClientId,
@@ -335,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <p className="text-[11px] text-[#98a1b3]">
                 Aktiver Modus:{' '}
                 <span className="font-semibold text-blue-400">
-                  {mode === 'google-drive' ? 'Google Drive API' : 'Studio-Demo-Modus'}
+                  {mode === 'google-drive' ? 'Google Drive Konto' : 'Studio-Demo-Modus'}
                 </span>
               </p>
             </div>
@@ -350,33 +355,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="space-y-4">
-          <div className="rounded-xl border border-white/10 bg-[#0a0b0e]/70 p-4">
-            <label className="mb-1.5 block text-xs font-semibold text-[#f5f7fa]">
-              Google OAuth 2.0 Client-ID
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                type="text"
-                value={draftId}
-                onChange={(e) => setDraftId(e.target.value)}
-                placeholder="1234567890-abc...apps.googleusercontent.com"
-                className="flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 font-mono text-xs text-white placeholder-[#5c6578] focus:border-blue-500/60 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleSave}
-                className="cursor-pointer rounded-lg border border-white/15 bg-white/[0.07] px-3.5 py-2 text-xs font-medium text-white hover:bg-white/[0.12]"
-              >
-                {savedFlash ? 'Gespeichert ✓' : 'Speichern'}
-              </button>
+          {mode === 'google-drive' && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3.5 text-xs text-emerald-200">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              <div>
+                <div className="font-semibold text-emerald-100">
+                  {bffAvailable && bffConfigured
+                    ? 'Angemeldet mit Google · automatische Sitzungsverlängerung aktiv'
+                    : 'Mit Google Drive verbunden'}
+                </div>
+                <div className="mt-0.5 text-[11px] text-emerald-200/80">
+                  Alle Audio-Dateien, Cover und Kommentare bleiben direkt in deinem persönlichen
+                  Google Drive gespeichert.
+                </div>
+              </div>
             </div>
-            <p className="mt-2 text-[11px] text-[#6e778a]">
-              Autorisierte Origin in der Google Cloud Console:{' '}
-              <code className="rounded bg-white/10 px-1.5 py-0.5 text-blue-300">
-                {window.location.origin}
-              </code>
-            </p>
-          </div>
+          )}
+
+          {!bffAvailable && (
+            <details className="rounded-xl border border-white/10 bg-[#0a0b0e]/70 p-3.5 text-xs text-[#98a1b3]">
+              <summary className="cursor-pointer font-semibold text-[#cbd2df] select-none hover:text-white">
+                Erweiterter Dev-Fallback (lokaler Client-ID-Modus)
+              </summary>
+              <div className="mt-3 space-y-2">
+                <label className="block text-[11px] font-medium text-[#e5e9f2]">
+                  Google OAuth 2.0 Client-ID
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    value={draftId}
+                    onChange={(e) => setDraftId(e.target.value)}
+                    placeholder="1234567890-abc...apps.googleusercontent.com"
+                    className="flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 font-mono text-xs text-white placeholder-[#5c6578] focus:border-blue-500/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    className="cursor-pointer rounded-lg border border-white/15 bg-white/[0.07] px-3.5 py-2 text-xs font-medium text-white hover:bg-white/[0.12]"
+                  >
+                    {savedFlash ? 'Gespeichert ✓' : 'Speichern'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#6e778a]">
+                  Nur für lokale Entwicklung ohne Vercel Auth-Backend nötig. Origin:{' '}
+                  <code className="rounded bg-white/10 px-1.5 py-0.5 text-blue-300">
+                    {window.location.origin}
+                  </code>
+                </p>
+              </div>
+            </details>
+          )}
 
           <div className="flex flex-wrap gap-2.5">
             {mode === 'demo' ? (
@@ -384,14 +413,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={() => {
                   const trimmed = draftId.trim();
-                  if (trimmed) onSaveClientId(trimmed);
+                  if (!bffAvailable && trimmed) onSaveClientId(trimmed);
                   onClose();
-                  onSwitchToGoogleDrive(trimmed);
+                  onSwitchToGoogleDrive(trimmed || undefined);
                 }}
                 className="primary-button flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold"
               >
                 <Cloud className="h-4 w-4" />
-                Zu Google Drive wechseln
+                Mit Google anmelden
               </button>
             ) : (
               <button
@@ -403,7 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.05] px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/[0.1]"
               >
                 <HardDrive className="h-4 w-4 text-amber-400" />
-                Zum Studio-Demo-Modus
+                In Demo-Modus wechseln
               </button>
             )}
 

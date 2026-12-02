@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -50,6 +50,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([rootFolderId]));
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const toExpand: string[] = [];
+    if (rootFolderId) toExpand.push(rootFolderId);
+
+    if (currentFolderId && currentFolderId !== rootFolderId) {
+      const byId = new Map(allFolders.map((f) => [f.id, f]));
+      const visited = new Set<string>();
+      let cursor: string | null = currentFolderId;
+      while (cursor && cursor !== rootFolderId && !visited.has(cursor)) {
+        visited.add(cursor);
+        toExpand.push(cursor);
+        cursor = byId.get(cursor)?.parentId ?? null;
+      }
+    }
+
+    if (toExpand.length === 0) return;
+    setExpanded((prev) => {
+      if (toExpand.every((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of toExpand) next.add(id);
+      return next;
+    });
+  }, [currentFolderId, allFolders, rootFolderId]);
 
   const childrenMap = useMemo(() => {
     const map = new Map<string, FolderItem[]>();

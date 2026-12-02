@@ -19,14 +19,18 @@ import { VersionsDrawer } from './components/VersionsDrawer';
 import { AudioPlayerProvider, useAudioPlayer } from './context/AudioPlayerContext';
 import {
   clearSavedSession,
+  fetchServerSession,
   getSavedGoogleClientId,
   GoogleDriveBackend,
   loadSavedSession,
+  logoutServerSession,
+  refreshServerSession,
   requestGoogleAccessToken,
   revokeGoogleToken,
   saveDemoSession,
   saveGoogleClientId,
   saveGoogleSession,
+  startServerGoogleLogin,
 } from './services/googleDrive';
 import { LocalDemoBackend } from './services/localDemoDrive';
 import type {
@@ -100,6 +104,8 @@ function getSavedSidebarDocked(): boolean {
 
 const TuneboxWorkspace: React.FC<{
   backend: DriveBackend | null;
+  bffAvailable: boolean;
+  bffConfigured: boolean;
   clientId: string;
   isConnecting: boolean;
   isRestoringSession: boolean;
@@ -111,6 +117,8 @@ const TuneboxWorkspace: React.FC<{
   onDisconnect: () => void;
 }> = ({
   backend,
+  bffAvailable,
+  bffConfigured,
   clientId,
   isConnecting,
   isRestoringSession,
@@ -160,16 +168,33 @@ const TuneboxWorkspace: React.FC<{
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [undoDelete, setUndoDelete] = useState<{ id: string; name: string } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [infoToast, setInfoToast] = useState<string | null>(null);
   const [viewportFileDrag, setViewportFileDrag] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const undoTimerRef = useRef<number | null>(null);
+  const infoTimerRef = useRef<number | null>(null);
   const uploadClearTimerRef = useRef<number | null>(null);
   const currentFolderIdRef = useRef<string>(currentFolderId);
   currentFolderIdRef.current = currentFolderId;
   const allFoldersRef = useRef<FolderItem[]>(allFolders);
   allFoldersRef.current = allFolders;
+
+  const showInfoToast = useCallback((message: string) => {
+    setInfoToast(message);
+    if (infoTimerRef.current) window.clearTimeout(infoTimerRef.current);
+    infoTimerRef.current = window.setTimeout(() => {
+      setInfoToast(null);
+      infoTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (infoTimerRef.current) window.clearTimeout(infoTimerRef.current);
+    };
+  }, []);
 
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     setViewModeState(mode);
@@ -320,6 +345,34 @@ const TuneboxWorkspace: React.FC<{
   useEffect(() => {
     return () => revokeAllCovers();
   }, [revokeAllCovers]);
+
+  // Ensure cover artwork loads for cross-folder queued tracks
+  useEffect(() => {
+    if (!backend || !currentTrack?.coverFileId) return;
+    const trackId = currentTrack.id;
+    const coverId = currentTrack.coverFileId;
+    if (coverUrlsRef.current[trackId]) return;
+
+    let cancelled = false;
+    void backend
+      .fetchCoverBlob(trackId, coverId)
+      .then((blob) => {
+        if (cancelled || !blob) return;
+        const url = URL.createObjectURL(blob);
+        setCoverUrlsByTrackId((prev) => {
+          if (prev[trackId]) {
+            URL.revokeObjectURL(url);
+            return prev;
+          }
+          return { ...prev, [trackId]: url };
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backend, currentTrack]);
 
   const loadCommentsForTrack = useCallback(
     async (trackId: string) => {
@@ -481,6 +534,29 @@ const TuneboxWorkspace: React.FC<{
       setInspectorTrack((prev) => (prev ? { ...prev, name: newName } : null));
     }
   };
+
+  const handleDownloadTrack = useCallback(
+    async (track: TrackItem) => {
+      if (!backend) return;
+      showInfoToast(`Lade „${track.name}“ herunter…`);
+      try {
+        const blob = await backend.fetchAudioBlob(track.id);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = track.name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : 'Download fehlgeschlagen.'
+        );
+      }
+    },
+    [backend, showInfoToast]
+  );
 
   const handleUpdateTrackMeta = async (
     trackId: string,
@@ -874,11 +950,11 @@ const TuneboxWorkspace: React.FC<{
           </div>
         ) : (
           <AuthGate
-            clientId={clientId}
             isConnecting={isConnecting}
             error={authError}
-            onSaveClientId={onSaveClientId}
-            onConnectGoogleDrive={onConnectGoogleDrive}
+            bffConfigured={bffConfigured}
+            hasLegacyClientId={Boolean(clientId)}
+            onConnectGoogleDrive={() => onConnectGoogleDrive()}
             onStartDemoMode={onStartDemoMode}
           />
         )
@@ -968,6 +1044,10 @@ const TuneboxWorkspace: React.FC<{
                   onUpdateTrackTitle={(trackId, title) =>
                     handleUpdateTrackMeta(trackId, { title })
                   }
+                  onDownloadTrack={handleDownloadTrack}
+                  onQueueTrackNext={(track) =>
+                    showInfoToast(`„${getTrackDisplayTitle(track)}“ als Nächstes hinzugefügt`)
+                  }
                   onDeleteTrack={(track) =>
                     setDeleteTarget({ type: 'track', id: track.id, name: track.name })
                   }
@@ -995,6 +1075,7 @@ const TuneboxWorkspace: React.FC<{
           <PlayerDock
             comments={currentTrack ? (commentsByTrackId[currentTrack.id] ?? []) : []}
             coverUrl={currentTrack ? (coverUrlsByTrackId[currentTrack.id] ?? null) : null}
+            currentFolderTracks={visibleTracks}
             onOpenVersionsForTrack={(track) => openInspector(track, 'versions')}
             onOpenCommentsForTrack={(track) => openInspector(track, 'comments')}
           />
@@ -1060,6 +1141,8 @@ const TuneboxWorkspace: React.FC<{
           <SettingsModal
             open={settingsOpen}
             mode={backend.mode}
+            bffAvailable={bffAvailable}
+            bffConfigured={bffConfigured}
             clientId={clientId}
             onClose={() => setSettingsOpen(false)}
             onSaveClientId={onSaveClientId}
@@ -1082,12 +1165,14 @@ const TuneboxWorkspace: React.FC<{
             uploads={uploads}
             undoDelete={undoDelete}
             errorBanner={errorBanner || authError}
+            infoToast={infoToast}
             onDismissUploads={() => setUploads([])}
             onNavigateFolder={navigateToFolder}
             onDismissError={() => {
               setErrorBanner(null);
               onClearAuthError();
             }}
+            onDismissInfo={() => setInfoToast(null)}
             onUndoDelete={() => void handleUndoDelete()}
             onDismissUndo={() => setUndoDelete(null)}
           />
@@ -1114,8 +1199,22 @@ const TuneboxWorkspace: React.FC<{
   );
 };
 
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  not_configured:
+    'Das Google-Login ist auf dem Server noch nicht eingerichtet (Vercel Env Vars fehlen).',
+  cancelled: 'Die Google-Anmeldung wurde abgebrochen.',
+  invalid_state:
+    'Die Anmelde-Anfrage war abgelaufen oder ungültig. Bitte melde dich erneut an.',
+  token_exchange_failed: 'Anmeldung bei Google fehlgeschlagen. Bitte versuche es erneut.',
+  no_refresh_token:
+    'Google hat keine dauerhafte Sitzung zurückgegeben. Bitte melde dich erneut an und bestätige den Zugriff.',
+};
+
 export function App() {
   const [backend, setBackend] = useState<DriveBackend | null>(null);
+  const [bffAvailable, setBffAvailable] = useState(false);
+  const [bffConfigured, setBffConfigured] = useState(false);
+  const [authMode, setAuthMode] = useState<'bff' | 'gis' | null>(null);
   const [clientId, setClientId] = useState<string>(() => getSavedGoogleClientId());
   const [isConnecting, setIsConnecting] = useState(false);
   const [isRestoringSession, setIsRestoringSession] = useState(false);
@@ -1123,20 +1222,33 @@ export function App() {
   const activeTokenRef = useRef<string | null>(null);
 
   const createGoogleBackend = useCallback(
-    (accessToken: string, expiresAt: number, targetClientId: string, emailHint?: string) => {
+    (
+      accessToken: string,
+      expiresAt: number,
+      targetClientId: string,
+      opts: {
+        emailHint?: string;
+        refreshTokenFn?: () => Promise<{ accessToken: string; expiresAt: number }>;
+        persistInLocalStorage?: boolean;
+      } = {}
+    ) => {
       activeTokenRef.current = accessToken;
       return new GoogleDriveBackend(accessToken, expiresAt, targetClientId, {
-        emailHint,
+        emailHint: opts.emailHint,
+        refreshTokenFn: opts.refreshTokenFn,
         onTokenRefreshed: (nextToken, nextExpiry) => {
           activeTokenRef.current = nextToken;
-          saveGoogleSession(nextToken, nextExpiry);
+          if (opts.persistInLocalStorage) {
+            saveGoogleSession(nextToken, nextExpiry);
+          }
         },
         onSessionExpired: () => {
           clearSavedSession();
           activeTokenRef.current = null;
+          setAuthMode(null);
           setBackend(null);
           setAuthError(
-            'Deine Google-Sitzung ist abgelaufen. Bitte melde dich erneut über „Mit Google Drive verbinden“ an.'
+            'Deine Google-Sitzung ist abgelaufen. Bitte melde dich erneut über „Mit Google anmelden“ an.'
           );
         },
       });
@@ -1144,45 +1256,113 @@ export function App() {
     []
   );
 
-  // Restore saved session on initial page load / refresh
+  // Restore saved session (BFF HttpOnly refresh cookie first, then local demo/GIS fallback)
   useEffect(() => {
-    const saved = loadSavedSession();
-    if (!saved) return;
-
-    if (saved.mode === 'demo') {
-      setBackend(new LocalDemoBackend());
-      return;
-    }
-
-    const activeClientId = getSavedGoogleClientId();
-    if (!activeClientId) {
-      clearSavedSession();
-      return;
-    }
-
-    if (Date.now() < saved.expiresAt) {
-      setBackend(
-        createGoogleBackend(saved.accessToken, saved.expiresAt, activeClientId, saved.emailHint)
+    const params = new URLSearchParams(window.location.search);
+    const errorCode = params.get('auth_error');
+    if (errorCode) {
+      setAuthError(
+        AUTH_ERROR_MESSAGES[errorCode] ?? 'Google-Anmeldung fehlgeschlagen. Bitte erneut versuchen.'
       );
+      params.delete('auth_error');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+
+    const saved = loadSavedSession();
+    if (saved?.mode === 'demo') {
+      setBackend(new LocalDemoBackend());
+      void fetchServerSession()
+        .then((res) => {
+          setBffAvailable(res.available);
+          setBffConfigured(res.configured);
+        })
+        .catch(() => {});
       return;
     }
 
     let cancelled = false;
     setIsRestoringSession(true);
-    requestGoogleAccessToken(activeClientId, '', saved.emailHint)
-      .then(({ accessToken, expiresAt }) => {
+
+    fetchServerSession()
+      .then((serverSession) => {
         if (cancelled) return;
-        saveGoogleSession(accessToken, expiresAt, saved.emailHint);
-        setBackend(createGoogleBackend(accessToken, expiresAt, activeClientId, saved.emailHint));
+        setBffAvailable(serverSession.available);
+        setBffConfigured(serverSession.configured);
+
+        if (serverSession.available) {
+          if (
+            serverSession.authenticated &&
+            serverSession.accessToken &&
+            serverSession.expiresAt
+          ) {
+            setAuthMode('bff');
+            setBackend(
+              createGoogleBackend(serverSession.accessToken, serverSession.expiresAt, '', {
+                emailHint: serverSession.user?.email,
+                refreshTokenFn: refreshServerSession,
+                persistInLocalStorage: false,
+              })
+            );
+          } else if (serverSession.expired) {
+            setAuthError(
+              'Deine Google-Sitzung wurde beendet. Bitte melde dich erneut mit Google an.'
+            );
+          }
+          setIsRestoringSession(false);
+          return;
+        }
+
+        // Fallback when running purely static without Vercel /api/auth/*
+        if (saved?.mode === 'google-drive') {
+          const activeClientId = getSavedGoogleClientId();
+          if (!activeClientId) {
+            clearSavedSession();
+            setIsRestoringSession(false);
+            return;
+          }
+
+          if (Date.now() < saved.expiresAt) {
+            setAuthMode('gis');
+            setBackend(
+              createGoogleBackend(saved.accessToken, saved.expiresAt, activeClientId, {
+                emailHint: saved.emailHint,
+                persistInLocalStorage: true,
+              })
+            );
+            setIsRestoringSession(false);
+            return;
+          }
+
+          requestGoogleAccessToken(activeClientId, '', saved.emailHint)
+            .then(({ accessToken, expiresAt }) => {
+              if (cancelled) return;
+              saveGoogleSession(accessToken, expiresAt, saved.emailHint);
+              setAuthMode('gis');
+              setBackend(
+                createGoogleBackend(accessToken, expiresAt, activeClientId, {
+                  emailHint: saved.emailHint,
+                  persistInLocalStorage: true,
+                })
+              );
+            })
+            .catch(() => {
+              if (cancelled) return;
+              clearSavedSession();
+              setAuthError(
+                'Deine Google-Sitzung ist abgelaufen. Klicke auf „Mit Google anmelden“, um fortzufahren.'
+              );
+            })
+            .finally(() => {
+              if (!cancelled) setIsRestoringSession(false);
+            });
+          return;
+        }
+
+        setIsRestoringSession(false);
       })
       .catch(() => {
-        if (cancelled) return;
-        clearSavedSession();
-        setAuthError(
-          'Deine Google-Sitzung ist abgelaufen. Klicke auf „Mit Google Drive verbinden“, um fortzufahren.'
-        );
-      })
-      .finally(() => {
         if (!cancelled) setIsRestoringSession(false);
       });
 
@@ -1198,50 +1378,78 @@ export function App() {
 
   const handleConnectGoogleDrive = useCallback(
     async (overrideId?: string) => {
-      const targetId = (overrideId ?? clientId).trim();
-      if (!targetId) {
-        setAuthError('Bitte füge zuerst deine Google OAuth 2.0 Client-ID im Setup-Feld ein.');
+      setAuthError(null);
+
+      if (bffAvailable && bffConfigured) {
+        clearSavedSession();
+        setIsConnecting(true);
+        startServerGoogleLogin();
         return;
       }
-      setIsConnecting(true);
-      setAuthError(null);
-      try {
-        const { accessToken, expiresAt } = await requestGoogleAccessToken(targetId, 'consent');
-        saveGoogleSession(accessToken, expiresAt);
-        setBackend(createGoogleBackend(accessToken, expiresAt, targetId));
-      } catch (err) {
+
+      const targetId = (overrideId ?? clientId).trim();
+      if (targetId) {
+        setIsConnecting(true);
+        try {
+          const { accessToken, expiresAt } = await requestGoogleAccessToken(targetId, 'consent');
+          saveGoogleSession(accessToken, expiresAt);
+          setAuthMode('gis');
+          setBackend(
+            createGoogleBackend(accessToken, expiresAt, targetId, {
+              persistInLocalStorage: true,
+            })
+          );
+        } catch (err) {
+          setAuthError(
+            err instanceof Error
+              ? err.message
+              : 'Verbindung zu Google Drive fehlgeschlagen.'
+          );
+        } finally {
+          setIsConnecting(false);
+        }
+        return;
+      }
+
+      if (bffAvailable && !bffConfigured) {
         setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'Verbindung zu Google Drive fehlgeschlagen.'
+          'Das Server-Login ist noch nicht eingerichtet (Vercel Umgebungsvariablen GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET und SESSION_SECRET fehlen).'
         );
-      } finally {
-        setIsConnecting(false);
+      } else {
+        setAuthError(
+          'Google-Login ist auf rein statischem Hosting ohne Auth-Backend nicht aktiv. Nutze das Vercel-Deployment oder starte den Studio-Demo-Modus.'
+        );
       }
     },
-    [clientId, createGoogleBackend]
+    [bffAvailable, bffConfigured, clientId, createGoogleBackend]
   );
 
   const handleStartDemoMode = useCallback(() => {
     setAuthError(null);
     saveDemoSession();
+    setAuthMode(null);
     setBackend(new LocalDemoBackend());
   }, []);
 
   const handleDisconnect = useCallback(() => {
-    if (activeTokenRef.current) {
+    if (authMode === 'bff') {
+      void logoutServerSession();
+    } else if (activeTokenRef.current) {
       revokeGoogleToken(activeTokenRef.current);
-      activeTokenRef.current = null;
     }
+    activeTokenRef.current = null;
     clearSavedSession();
     clearLastFolder();
+    setAuthMode(null);
     setBackend(null);
-  }, []);
+  }, [authMode]);
 
   return (
     <AudioPlayerProvider backend={backend}>
       <TuneboxWorkspace
         backend={backend}
+        bffAvailable={bffAvailable}
+        bffConfigured={bffConfigured}
         clientId={clientId}
         isConnecting={isConnecting}
         isRestoringSession={isRestoringSession}

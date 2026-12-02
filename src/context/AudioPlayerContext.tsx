@@ -2,8 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import type { DriveBackend, RepeatMode, TrackItem, TrackVersion } from '../types/tunebox';
 import { extractWaveformPeaks, getFallbackWaveform } from '../utils/waveform';
 
+export interface UpNextItem {
+  queueId: string;
+  track: TrackItem;
+}
+
 interface AudioPlayerContextValue {
   queue: TrackItem[];
+  upNextQueue: UpNextItem[];
   currentTrack: TrackItem | null;
   currentVersion: TrackVersion | null;
   isPlaying: boolean;
@@ -18,6 +24,11 @@ interface AudioPlayerContextValue {
   waveformPeaks: number[];
   loopRange: { start: number; end: number } | null;
   playTrack: (track: TrackItem, nextQueue?: TrackItem[], version?: TrackVersion | null) => Promise<void>;
+  addToUpNext: (track: TrackItem) => void;
+  playUpNextItem: (queueId: string) => Promise<void>;
+  removeFromUpNext: (queueId: string) => void;
+  clearUpNext: () => void;
+  resetQueue: (folderTracks?: TrackItem[]) => void;
   jumpToTime: (
     track: TrackItem,
     nextQueue: TrackItem[] | undefined,
@@ -48,6 +59,7 @@ interface AudioPlayerProviderProps {
 
 export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backend, children }) => {
   const [queue, setQueue] = useState<TrackItem[]>([]);
+  const [upNextQueue, setUpNextQueue] = useState<UpNextItem[]>([]);
   const [currentTrack, setCurrentTrack] = useState<TrackItem | null>(null);
   const [currentVersion, setCurrentVersion] = useState<TrackVersion | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -69,10 +81,12 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
   const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const smoothedEnergyRef = useRef(0);
   const loadSeqRef = useRef(0);
+  const lastContextTrackIdRef = useRef<string | null>(null);
 
   // Refs for latest state inside event listeners
   const stateRef = useRef({
     queue,
+    upNextQueue,
     currentTrack,
     currentVersion,
     shuffle,
@@ -80,7 +94,16 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
     isPlaying,
     loopRange,
   });
-  stateRef.current = { queue, currentTrack, currentVersion, shuffle, repeat, isPlaying, loopRange };
+  stateRef.current = {
+    queue,
+    upNextQueue,
+    currentTrack,
+    currentVersion,
+    shuffle,
+    repeat,
+    isPlaying,
+    loopRange,
+  };
 
   const ensureAudioElement = useCallback(() => {
     if (!audioRef.current) {
@@ -130,15 +153,22 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
       nextQueue?: TrackItem[],
       version: TrackVersion | null = null,
       initialStartTime = 0,
-      initialLoopRange: { start: number; end: number } | null = null
+      initialLoopRange: { start: number; end: number } | null = null,
+      options?: { preserveQueue?: boolean }
     ) => {
       if (!backend) return;
       const seq = ++loadSeqRef.current;
 
-      if (nextQueue) {
-        setQueue(nextQueue);
-      } else if (!stateRef.current.queue.some((t) => t.id === track.id)) {
-        setQueue((prev) => [...prev, track]);
+      if (!options?.preserveQueue) {
+        if (nextQueue) {
+          setQueue(nextQueue);
+          lastContextTrackIdRef.current = track.id;
+        } else if (stateRef.current.queue.some((t) => t.id === track.id)) {
+          lastContextTrackIdRef.current = track.id;
+        } else {
+          setQueue((prev) => [...prev, track]);
+          lastContextTrackIdRef.current = track.id;
+        }
       }
 
       setCurrentTrack(track);
@@ -257,20 +287,85 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
     }
   }, [ensureAnalyser]);
 
+  const addToUpNext = useCallback(
+    (track: TrackItem) => {
+      if (!stateRef.current.currentTrack) {
+        void playTrack(track, [track], null);
+        return;
+      }
+      const queueId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setUpNextQueue((prev) => [...prev, { queueId, track }]);
+    },
+    [playTrack]
+  );
+
+  const playUpNextItem = useCallback(
+    async (queueId: string) => {
+      const target = stateRef.current.upNextQueue.find((u) => u.queueId === queueId);
+      if (!target) return;
+      setUpNextQueue((prev) => prev.filter((u) => u.queueId !== queueId));
+      await playTrack(target.track, undefined, null, 0, null, { preserveQueue: true });
+    },
+    [playTrack]
+  );
+
+  const removeFromUpNext = useCallback((queueId: string) => {
+    setUpNextQueue((prev) => prev.filter((u) => u.queueId !== queueId));
+  }, []);
+
+  const clearUpNext = useCallback(() => {
+    setUpNextQueue([]);
+  }, []);
+
+  const resetQueue = useCallback((folderTracks?: TrackItem[]) => {
+    setUpNextQueue([]);
+    const curr = stateRef.current.currentTrack;
+    if (folderTracks && folderTracks.length > 0) {
+      setQueue(folderTracks);
+      lastContextTrackIdRef.current =
+        curr && folderTracks.some((t) => t.id === curr.id) ? curr.id : null;
+    } else if (curr) {
+      setQueue([curr]);
+      lastContextTrackIdRef.current = curr.id;
+    } else {
+      setQueue([]);
+      lastContextTrackIdRef.current = null;
+    }
+  }, []);
+
   const nextTrack = useCallback(async () => {
-    const { queue: q, currentTrack: curr, shuffle: shuf, repeat: rep } = stateRef.current;
+    const {
+      queue: q,
+      upNextQueue: upNext,
+      currentTrack: curr,
+      shuffle: shuf,
+      repeat: rep,
+    } = stateRef.current;
+
+    if (upNext.length > 0) {
+      const [nextItem, ...rest] = upNext;
+      setUpNextQueue(rest);
+      await playTrack(nextItem.track, undefined, null, 0, null, { preserveQueue: true });
+      return;
+    }
+
     if (q.length === 0) return;
 
+    const anchorId =
+      curr && q.some((t) => t.id === curr.id) ? curr.id : lastContextTrackIdRef.current;
+
     if (shuf && q.length > 1) {
-      const candidates = q.filter((t) => t.id !== curr?.id);
+      const candidates = q.filter((t) => t.id !== anchorId);
       const pick = candidates[Math.floor(Math.random() * candidates.length)];
       if (pick) await playTrack(pick, q, null);
       return;
     }
 
-    const idx = curr ? q.findIndex((t) => t.id === curr.id) : -1;
+    const idx = anchorId ? q.findIndex((t) => t.id === anchorId) : -1;
     if (idx >= 0 && idx < q.length - 1) {
       await playTrack(q[idx + 1], q, null);
+    } else if (idx === -1 && q.length > 0) {
+      await playTrack(q[0], q, null);
     } else if (rep === 'all' && q.length > 0) {
       await playTrack(q[0], q, null);
     } else {
@@ -287,7 +382,9 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
     }
     const { queue: q, currentTrack: curr } = stateRef.current;
     if (q.length === 0) return;
-    const idx = curr ? q.findIndex((t) => t.id === curr.id) : 0;
+    const anchorId =
+      curr && q.some((t) => t.id === curr.id) ? curr.id : lastContextTrackIdRef.current;
+    const idx = anchorId ? q.findIndex((t) => t.id === anchorId) : 0;
     const prevIdx = idx > 0 ? idx - 1 : q.length - 1;
     await playTrack(q[prevIdx], q, null);
   }, [playTrack]);
@@ -327,6 +424,11 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
   const updateCurrentTrackMeta = useCallback((updated: Partial<TrackItem> & { id: string }) => {
     setCurrentTrack((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
     setQueue((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
+    setUpNextQueue((prev) =>
+      prev.map((item) =>
+        item.track.id === updated.id ? { ...item, track: { ...item.track, ...updated } } : item
+      )
+    );
   }, []);
 
   const stopAndClear = useCallback(() => {
@@ -344,6 +446,8 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
     setCurrentVersion(null);
     setLoopRange(null);
     setQueue([]);
+    setUpNextQueue([]);
+    lastContextTrackIdRef.current = null;
     setIsPlaying(false);
     setIsLoading(false);
     setCurrentTime(0);
@@ -457,6 +561,7 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
     <AudioPlayerContext.Provider
       value={{
         queue,
+        upNextQueue,
         currentTrack,
         currentVersion,
         isPlaying,
@@ -471,6 +576,11 @@ export const AudioPlayerProvider: React.FC<AudioPlayerProviderProps> = ({ backen
         waveformPeaks,
         loopRange,
         playTrack: (t, q, v) => playTrack(t, q, v),
+        addToUpNext,
+        playUpNextItem,
+        removeFromUpNext,
+        clearUpNext,
+        resetQueue,
         jumpToTime,
         setLoopRange,
         togglePlay,

@@ -16,7 +16,9 @@ interface UploadToastStackProps {
   uploads: UploadTask[];
   undoDelete: { id: string; name: string } | null;
   errorBanner: string | null;
+  infoToast?: string | null;
   onDismissError: () => void;
+  onDismissInfo?: () => void;
   onUndoDelete: () => void;
   onDismissUndo: () => void;
   onDismissUploads: () => void;
@@ -27,7 +29,9 @@ export const UploadToastStack: React.FC<UploadToastStackProps> = ({
   uploads,
   undoDelete,
   errorBanner,
+  infoToast,
   onDismissError,
+  onDismissInfo,
   onUndoDelete,
   onDismissUndo,
   onDismissUploads,
@@ -78,7 +82,7 @@ export const UploadToastStack: React.FC<UploadToastStackProps> = ({
     };
   }, [uploads]);
 
-  if (uploads.length === 0 && !undoDelete && !errorBanner) return null;
+  if (uploads.length === 0 && !undoDelete && !errorBanner && !infoToast) return null;
 
   return (
     <div className="fixed right-4 bottom-24 z-50 flex w-full max-w-sm flex-col gap-2 sm:right-6">
@@ -92,6 +96,24 @@ export const UploadToastStack: React.FC<UploadToastStackProps> = ({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+      )}
+
+      {infoToast && (
+        <div className="studio-surface flex items-center justify-between gap-2.5 rounded-xl border border-blue-500/35 px-3.5 py-2.5 text-xs text-[#e5e9f2] shadow-xl">
+          <div className="flex min-w-0 items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+            <span className="truncate">{infoToast}</span>
+          </div>
+          {onDismissInfo && (
+            <button
+              type="button"
+              onClick={onDismissInfo}
+              className="cursor-pointer text-[#98a1b3] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
 

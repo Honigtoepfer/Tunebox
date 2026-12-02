@@ -1,14 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
   Check,
+  Download,
   Folder,
   FolderInput,
   FolderOpen,
   GitBranch,
   GripVertical,
   ImagePlus,
+  ListPlus,
   Loader2,
   MessageSquare,
   MoreHorizontal,
@@ -58,6 +61,8 @@ interface FileExplorerProps {
   onDeleteFolder: (folder: FolderItem) => void;
   onRenameTrack: (trackId: string, newName: string) => Promise<void>;
   onUpdateTrackTitle: (trackId: string, newTitle: string) => Promise<void>;
+  onDownloadTrack: (track: TrackItem) => Promise<void> | void;
+  onQueueTrackNext?: (track: TrackItem) => void;
   onDeleteTrack: (track: TrackItem) => void;
   onOpenMoveTrack: (track: TrackItem) => void;
   onOpenVersions: (track: TrackItem) => void;
@@ -89,6 +94,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onDeleteFolder,
   onRenameTrack,
   onUpdateTrackTitle,
+  onDownloadTrack,
+  onQueueTrackNext,
   onDeleteTrack,
   onOpenMoveTrack,
   onOpenVersions,
@@ -100,14 +107,26 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onReorderTracks,
   onTriggerUpload,
 }) => {
-  const { currentTrack, isPlaying, isLoading, playTrack, togglePlay } = useAudioPlayer();
+  const { currentTrack, isPlaying, isLoading, playTrack, togglePlay, addToUpNext } =
+    useAudioPlayer();
 
   const [editingTarget, setEditingTarget] = useState<{
     kind: 'folder' | 'track' | 'title';
     id: string;
   } | null>(null);
   const [draftName, setDraftName] = useState('');
-  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<{
+    kind: 'folder' | 'track';
+    id: string;
+    anchorRect: DOMRect;
+  } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuPos, setMenuPos] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+    ready: boolean;
+  }>({ top: 0, left: 0, maxHeight: 480, ready: false });
 
   const [draggedTrackId, setDraggedTrackId] = useState<string | null>(null);
   const [dropOrderTargetId, setDropOrderTargetId] = useState<string | null>(null);
@@ -119,19 +138,76 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const coverUploadTargetRef = useRef<TrackItem | null>(null);
 
+  const toggleMenu = (kind: 'folder' | 'track', id: string, triggerEl: HTMLElement) => {
+    setOpenMenu((prev) => {
+      if (prev && prev.kind === kind && prev.id === id) return null;
+      return { kind, id, anchorRect: triggerEl.getBoundingClientRect() };
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!openMenu) {
+      setMenuPos((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+
+    const rect = menuRef.current?.getBoundingClientRect();
+    const menuWidth = rect?.width || (openMenu.kind === 'track' ? 236 : 180);
+    const menuHeight = rect?.height || (openMenu.kind === 'track' ? 440 : 136);
+    const viewportMargin = 12;
+    const bottomSafeMargin = currentTrack ? 112 : 16;
+
+    const spaceBelow = window.innerHeight - openMenu.anchorRect.bottom - bottomSafeMargin;
+    const spaceAbove = openMenu.anchorRect.top - viewportMargin;
+
+    let top =
+      spaceBelow >= menuHeight || spaceBelow >= spaceAbove
+        ? openMenu.anchorRect.bottom + 6
+        : openMenu.anchorRect.top - menuHeight - 6;
+
+    top = Math.max(
+      viewportMargin,
+      Math.min(top, Math.max(viewportMargin, window.innerHeight - menuHeight - viewportMargin))
+    );
+
+    const left = Math.max(
+      viewportMargin,
+      Math.min(
+        openMenu.anchorRect.right - menuWidth,
+        window.innerWidth - menuWidth - viewportMargin
+      )
+    );
+
+    const maxHeight = Math.max(160, window.innerHeight - viewportMargin * 2);
+    setMenuPos({ top, left, maxHeight, ready: true });
+  }, [openMenu, currentTrack]);
+
   useEffect(() => {
-    if (!menuOpenId) return;
-    const onPointerDown = () => setMenuOpenId(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpenId(null);
+    if (!openMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      setOpenMenu(null);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      setOpenMenu(null);
+    };
+    const onResize = () => setOpenMenu(null);
+
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
     };
-  }, [menuOpenId]);
+  }, [openMenu]);
 
   const entries = useMemo<UnifiedEntry[]>(() => {
     return [
@@ -149,19 +225,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   };
 
   const startRenameFolder = (folder: FolderItem) => {
-    setMenuOpenId(null);
+    setOpenMenu(null);
     setEditingTarget({ kind: 'folder', id: folder.id });
     setDraftName(folder.name);
   };
 
   const startRenameTrack = (track: TrackItem) => {
-    setMenuOpenId(null);
+    setOpenMenu(null);
     setEditingTarget({ kind: 'track', id: track.id });
     setDraftName(stripAudioExtension(track.name));
   };
 
   const startEditTitle = (track: TrackItem) => {
-    setMenuOpenId(null);
+    setOpenMenu(null);
     setEditingTarget({ kind: 'title', id: track.id });
     setDraftName(track.title?.trim() ?? '');
   };
@@ -188,13 +264,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   };
 
   const triggerQuickVersionUpload = (track: TrackItem) => {
-    setMenuOpenId(null);
+    setOpenMenu(null);
     versionUploadTargetRef.current = track;
     versionInputRef.current?.click();
   };
 
   const triggerCoverUpload = (track: TrackItem) => {
-    setMenuOpenId(null);
+    setOpenMenu(null);
     coverUploadTargetRef.current = track;
     coverInputRef.current?.click();
   };
@@ -268,18 +344,24 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     );
   };
 
-  const renderFolderMenu = (folder: FolderItem, openUpward: boolean) => (
+  const renderFolderMenu = (folder: FolderItem) => (
     <div
+      ref={menuRef}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`studio-surface absolute right-0 z-50 w-44 rounded-xl p-1.5 shadow-2xl ${
-        openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-      }`}
+      style={{
+        position: 'fixed',
+        top: menuPos.top,
+        left: menuPos.left,
+        maxHeight: menuPos.maxHeight,
+        visibility: menuPos.ready ? 'visible' : 'hidden',
+      }}
+      className="studio-surface z-[9999] w-48 overflow-y-auto rounded-xl p-1.5 shadow-2xl"
     >
       <button
         type="button"
         onClick={() => {
-          setMenuOpenId(null);
+          setOpenMenu(null);
           onOpenFolder(folder.id);
         }}
         className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -299,7 +381,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       <button
         type="button"
         onClick={() => {
-          setMenuOpenId(null);
+          setOpenMenu(null);
           onDeleteFolder(folder);
         }}
         className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-300 hover:bg-rose-500/15"
@@ -310,22 +392,28 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     </div>
   );
 
-  const renderTrackMenu = (track: TrackItem, openUpward: boolean) => {
+  const renderTrackMenu = (track: TrackItem) => {
     const isCurrentPlaying = currentTrack?.id === track.id && isPlaying;
     const count = commentCounts[track.id] ?? 0;
 
     return (
       <div
+        ref={menuRef}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
-        className={`studio-surface absolute right-0 z-50 w-56 rounded-xl p-1.5 shadow-2xl ${
-          openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-        }`}
+        style={{
+          position: 'fixed',
+          top: menuPos.top,
+          left: menuPos.left,
+          maxHeight: menuPos.maxHeight,
+          visibility: menuPos.ready ? 'visible' : 'hidden',
+        }}
+        className="studio-surface z-[9999] w-60 overflow-y-auto rounded-xl p-1.5 shadow-2xl"
       >
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
             handlePlayTrack(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -341,7 +429,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
+            addToUpNext(track);
+            onQueueTrackNext?.(track);
+          }}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
+        >
+          <ListPlus className="h-3.5 w-3.5 text-blue-400" />
+          Als Nächstes abspielen
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setOpenMenu(null);
             onOpenComments(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -353,7 +454,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
             onOpenVersions(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -385,7 +486,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
             onOpenComments(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -413,10 +514,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           <Pencil className="h-3.5 w-3.5 text-[#98a1b3]" />
           Dateiname umbenennen
         </button>
+
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
+            void onDownloadTrack(track);
+          }}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
+        >
+          <Download className="h-3.5 w-3.5 text-[#98a1b3]" />
+          Herunterladen
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setOpenMenu(null);
             onOpenMoveTrack(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[#e5e9f2] hover:bg-white/[0.08]"
@@ -428,7 +542,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         <button
           type="button"
           onClick={() => {
-            setMenuOpenId(null);
+            setOpenMenu(null);
             onDeleteTrack(track);
           }}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-300 hover:bg-rose-500/15"
@@ -439,6 +553,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       </div>
     );
   };
+
+  const activeMenuFolder =
+    openMenu?.kind === 'folder' ? folders.find((f) => f.id === openMenu.id) ?? null : null;
+  const activeMenuTrack =
+    openMenu?.kind === 'track' ? tracks.find((t) => t.id === openMenu.id) ?? null : null;
 
   if (entries.length === 0) {
     return (
@@ -576,9 +695,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
 
           <div className="divide-y divide-white/[0.05]">
-            {entries.map((entry, idx) => {
-              const openUpward = idx >= entries.length - 2 && entries.length > 3;
-
+            {entries.map((entry) => {
               if (entry.kind === 'folder') {
                 const folder = entry.item;
                 const isEditing =
@@ -691,15 +808,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          setMenuOpenId((prev) => (prev === folder.id ? null : folder.id))
-                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMenu('folder', folder.id, e.currentTarget);
+                        }}
                         aria-label={`Aktionen für ${folder.name}`}
                         className="cursor-pointer rounded-lg p-1.5 text-[#98a1b3] transition hover:bg-white/10 hover:text-white"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
-                      {menuOpenId === folder.id && renderFolderMenu(folder, openUpward)}
                     </div>
                   </div>
                 );
@@ -960,15 +1077,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() =>
-                        setMenuOpenId((prev) => (prev === track.id ? null : track.id))
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMenu('track', track.id, e.currentTarget);
+                      }}
                       aria-label={`Aktionen für ${track.name}`}
                       className="cursor-pointer rounded-lg p-1.5 text-[#98a1b3] transition hover:bg-white/10 hover:text-white"
                     >
                       <MoreHorizontal className="h-4 w-4" />
                     </button>
-                    {menuOpenId === track.id && renderTrackMenu(track, openUpward)}
                   </div>
                 </div>
               );
@@ -1011,9 +1128,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {entries.map((entry, idx) => {
-              const openUpward = idx >= entries.length - 2 && entries.length > 4;
-
+            {entries.map((entry) => {
               if (entry.kind === 'folder') {
                 const folder = entry.item;
                 const isEditing =
@@ -1107,14 +1222,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          setMenuOpenId((prev) => (prev === folder.id ? null : folder.id))
-                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMenu('folder', folder.id, e.currentTarget);
+                        }}
+                        aria-label={`Aktionen für ${folder.name}`}
                         className="cursor-pointer rounded-lg p-1.5 text-[#98a1b3] hover:bg-white/10 hover:text-white"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
-                      {menuOpenId === folder.id && renderFolderMenu(folder, openUpward)}
                     </div>
                   </div>
                 );
@@ -1269,15 +1385,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() =>
-                        setMenuOpenId((prev) => (prev === track.id ? null : track.id))
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMenu('track', track.id, e.currentTarget);
+                      }}
                       aria-label={`Aktionen für ${track.name}`}
                       className="cursor-pointer rounded-lg p-1.5 text-[#98a1b3] hover:bg-white/10 hover:text-white"
                     >
                       <MoreHorizontal className="h-4 w-4" />
                     </button>
-                    {menuOpenId === track.id && renderTrackMenu(track, openUpward)}
                   </div>
                 </div>
               );
@@ -1285,6 +1401,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           </div>
         </>
       )}
+
+      {typeof document !== 'undefined' &&
+        (activeMenuFolder || activeMenuTrack) &&
+        createPortal(
+          activeMenuFolder ? renderFolderMenu(activeMenuFolder) : renderTrackMenu(activeMenuTrack!),
+          document.body
+        )}
     </section>
   );
 };
