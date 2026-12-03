@@ -173,6 +173,7 @@ const TuneboxWorkspace: React.FC<{
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const viewportDragActiveRef = useRef(false);
   const undoTimerRef = useRef<number | null>(null);
   const infoTimerRef = useRef<number | null>(null);
   const uploadClearTimerRef = useRef<number | null>(null);
@@ -891,30 +892,72 @@ const TuneboxWorkspace: React.FC<{
   /* -------------------------- Viewport File Drop Zone -------------------------- */
 
   useEffect(() => {
-    if (!backend) return;
+    if (!backend) {
+      dragDepthRef.current = 0;
+      viewportDragActiveRef.current = false;
+      setViewportFileDrag(false);
+      return;
+    }
+
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      if (viewportDragActiveRef.current) {
+        viewportDragActiveRef.current = false;
+        setViewportFileDrag(false);
+      }
+    };
 
     const onDragEnter = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         dragDepthRef.current++;
-        setViewportFileDrag(true);
+        if (!viewportDragActiveRef.current) {
+          viewportDragActiveRef.current = true;
+          setViewportFileDrag(true);
+        }
       }
     };
+
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         e.preventDefault();
+        if (!viewportDragActiveRef.current) {
+          viewportDragActiveRef.current = true;
+          setViewportFileDrag(true);
+        }
       }
     };
+
     const onDragLeave = (e: DragEvent) => {
+      const leftViewport =
+        !e.relatedTarget ||
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight;
+
+      if (leftViewport) {
+        resetDrag();
+        return;
+      }
+
       if (e.dataTransfer?.types.includes('Files')) {
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-        if (dragDepthRef.current === 0) setViewportFileDrag(false);
+        if (dragDepthRef.current === 0) {
+          resetDrag();
+        }
       }
     };
+
+    const onDropCapture = () => {
+      if (viewportDragActiveRef.current || dragDepthRef.current > 0) {
+        resetDrag();
+      }
+    };
+
     const onDrop = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         e.preventDefault();
-        dragDepthRef.current = 0;
-        setViewportFileDrag(false);
+        resetDrag();
         const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
         if (files.length > 0 && currentFolderId) {
           void uploadAudioFiles(files, currentFolderId);
@@ -922,15 +965,44 @@ const TuneboxWorkspace: React.FC<{
       }
     };
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') resetDrag();
+    };
+
+    const onPointerActivity = () => {
+      if (viewportDragActiveRef.current) {
+        resetDrag();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) resetDrag();
+    };
+
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDropCapture, true);
     window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointermove', onPointerActivity);
+    window.addEventListener('pointerdown', onPointerActivity);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDropCapture, true);
       window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointermove', onPointerActivity);
+      window.removeEventListener('pointerdown', onPointerActivity);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [backend, currentFolderId, uploadAudioFiles]);
 

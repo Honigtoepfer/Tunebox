@@ -34,14 +34,12 @@ import type {
   TrackItem,
   ViewMode,
 } from '../types/tunebox';
-import { isImageFile } from '../utils/coverArt';
 import {
   formatBytes,
   formatRelativeDate,
   getAudioFormatBadge,
   getTrackDisplayTitle,
   hasCustomTitle,
-  isAudioFile,
   preserveExtensionRename,
   stripAudioExtension,
 } from '../utils/format';
@@ -131,7 +129,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [draggedTrackId, setDraggedTrackId] = useState<string | null>(null);
   const [dropOrderTargetId, setDropOrderTargetId] = useState<string | null>(null);
   const [folderDropId, setFolderDropId] = useState<string | null>(null);
-  const [fileDropTrackId, setFileDropTrackId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!folderDropId) return;
+    const clearFolderDrop = () => setFolderDropId(null);
+    window.addEventListener('dragend', clearFolderDrop);
+    window.addEventListener('blur', clearFolderDrop);
+    window.addEventListener('pointermove', clearFolderDrop);
+    window.addEventListener('drop', clearFolderDrop, true);
+    return () => {
+      window.removeEventListener('dragend', clearFolderDrop);
+      window.removeEventListener('blur', clearFolderDrop);
+      window.removeEventListener('pointermove', clearFolderDrop);
+      window.removeEventListener('drop', clearFolderDrop, true);
+    };
+  }, [folderDropId]);
 
   const versionInputRef = useRef<HTMLInputElement | null>(null);
   const versionUploadTargetRef = useRef<TrackItem | null>(null);
@@ -273,14 +285,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     setOpenMenu(null);
     coverUploadTargetRef.current = track;
     coverInputRef.current?.click();
-  };
-
-  const handleDroppedFileOnTrack = (track: TrackItem, file: File) => {
-    if (isImageFile(file)) {
-      void onUploadCoverFile(track, file);
-    } else if (isAudioFile(file.name, file.type)) {
-      void onUploadNewVersionFile(track, file);
-    }
   };
 
   const renderSortIcon = (field: SortField) => {
@@ -831,7 +835,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 editingTarget?.kind === 'title' && editingTarget.id === track.id;
               const isEditing = isEditingName || isEditingTitle;
               const isInspectorTarget = selectedTrackId === track.id;
-              const isFileDrop = fileDropTrackId === track.id;
               const isOrderDrop = dropOrderTargetId === track.id && draggedTrackId !== track.id;
               const formatBadge = getAudioFormatBadge(track.name, track.mimeType);
               const commentCount = commentCounts[track.id] ?? 0;
@@ -853,13 +856,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     setDropOrderTargetId(null);
                   }}
                   onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('Files')) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = 'copy';
-                      setFileDropTrackId(track.id);
-                      return;
-                    }
                     if (
                       e.dataTransfer.types.includes('application/x-tunebox-track') &&
                       draggedTrackId &&
@@ -871,18 +867,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     }
                   }}
                   onDragLeave={() => {
-                    setFileDropTrackId((p) => (p === track.id ? null : p));
                     setDropOrderTargetId((p) => (p === track.id ? null : p));
                   }}
                   onDrop={(e) => {
-                    if (e.dataTransfer.files?.length) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setFileDropTrackId(null);
-                      const file = e.dataTransfer.files[0];
-                      if (file) handleDroppedFileOnTrack(track, file);
-                      return;
-                    }
                     const raw = e.dataTransfer.getData('application/x-tunebox-track');
                     if (raw && draggedTrackId && draggedTrackId !== track.id) {
                       e.preventDefault();
@@ -900,11 +887,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     }
                   }}
                   className={`group relative grid items-center gap-3 px-3 py-2.5 transition md:px-4 ${listGridCols} ${
-                    isFileDrop
-                      ? 'bg-blue-600/20 ring-1 ring-inset ring-blue-400'
-                      : isActive || isInspectorTarget
-                        ? 'bg-blue-500/[0.09]'
-                        : 'hover:bg-white/[0.04]'
+                    isActive || isInspectorTarget
+                      ? 'bg-blue-500/[0.09]'
+                      : 'hover:bg-white/[0.04]'
                   } ${isOrderDrop ? 'border-t-2 border-t-blue-500' : ''}`}
                 >
                   {/* Drag Handle */}
@@ -1244,7 +1229,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               const isEditingTitle =
                 editingTarget?.kind === 'title' && editingTarget.id === track.id;
               const isEditing = isEditingName || isEditingTitle;
-              const isFileDrop = fileDropTrackId === track.id;
               const formatBadge = getAudioFormatBadge(track.name, track.mimeType);
               const commentCount = commentCounts[track.id] ?? 0;
 
@@ -1261,30 +1245,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     e.dataTransfer.effectAllowed = 'move';
                   }}
                   onDragEnd={() => setDraggedTrackId(null)}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('Files')) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = 'copy';
-                      setFileDropTrackId(track.id);
-                    }
-                  }}
-                  onDragLeave={() => setFileDropTrackId((p) => (p === track.id ? null : p))}
-                  onDrop={(e) => {
-                    if (e.dataTransfer.files?.length) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setFileDropTrackId(null);
-                      const file = e.dataTransfer.files[0];
-                      if (file) handleDroppedFileOnTrack(track, file);
-                    }
-                  }}
                   className={`studio-card group relative flex items-center justify-between gap-3 rounded-xl p-3.5 ${
-                    isFileDrop
-                      ? 'border-blue-400 bg-blue-600/20'
-                      : isActive
-                        ? 'border-blue-500/45 bg-blue-500/[0.08]'
-                        : ''
+                    isActive ? 'border-blue-500/45 bg-blue-500/[0.08]' : ''
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3">
