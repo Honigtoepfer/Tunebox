@@ -993,11 +993,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           )}
                           <span>{formatBadge}</span>
                         </div>
-                        {isFileDrop && (
-                          <div className="mt-0.5 text-[11px] font-medium text-blue-300">
-                            Ablegen als neue Version oder Cover-Bild
-                          </div>
-                        )}
                       </>
                     )}
                   </div>
